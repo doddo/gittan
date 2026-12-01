@@ -1,3 +1,9 @@
+<!-- gittan:release-start 0.6.0 -->
+## 🚀 0.6.0 — 2026-12-01 🪅
+
+- ✨ feat: Add --auto-bump-threshold and --skip-bump-if-message-contains flags to bump and tag.
+<!-- gittan:release-end 0.6.0 -->
+
 <!-- gittan:release-start 0.5.0 -->
 ## 🚀 0.5.0 🎁
 
