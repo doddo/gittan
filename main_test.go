@@ -795,7 +795,7 @@ func TestBumpFullChangelogReplacesFileWithReleaseCommits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse release options: %v", err)
 	}
-	if err := runWithReleaseOptions(options.repo, options.prefix, options.dryRun, options.auto, options.level, options.overrides, io.Discard); err != nil {
+	if err := runWithReleaseOptions(options.repo, options.prefix, options.dryRun, options.auto, options.level, options.overrides, options.autoOptions, io.Discard); err != nil {
 		t.Fatalf("release with FULL changelog returned error: %v", err)
 	}
 	assertTagExists(t, repo, "0.1.1")
@@ -834,7 +834,7 @@ func TestManualBumpsCreateInitialVersionsWithoutCommitParsing(t *testing.T) {
 			repo := newGitRepo(t)
 			commit(t, repo, "docs: no automatic release")
 			var output bytes.Buffer
-			if err := runWithReleaseOptions(repo, "v", false, false, test.level, changelogOverride(), &output); err != nil {
+			if err := runWithReleaseOptions(repo, "v", false, false, test.level, changelogOverride(), autoBumpOptions{}, &output); err != nil {
 				t.Fatalf("manual bump returned error: %v", err)
 			}
 			assertTagExists(t, repo, test.want)
@@ -1093,7 +1093,7 @@ func TestGeneralSettingEnablesChangelogAndCLIFlagCanDisableIt(t *testing.T) {
 
 	commit(t, repo, "fix: another release")
 	overrides := releaseOverrides{updateChangelogSet: true, updateChangelog: false}
-	if err := runWithReleaseOptions(repo, "", false, true, noBump, overrides, io.Discard); err != nil {
+	if err := runWithReleaseOptions(repo, "", false, true, noBump, overrides, autoBumpOptions{}, io.Discard); err != nil {
 		t.Fatalf("run with changelog disabled by override returned error: %v", err)
 	}
 	secondChangelog, err := os.ReadFile(changelogPath)
@@ -1118,7 +1118,7 @@ func TestCLIHooksOverrideTOMLAndSubstituteProspectiveAndCreatedTag(t *testing.T)
 	if err != nil {
 		t.Fatalf("parse CLI options: %v", err)
 	}
-	if err := runWithReleaseOptions(options.repo, options.prefix, options.dryRun, options.auto, options.level, options.overrides, io.Discard); err != nil {
+	if err := runWithReleaseOptions(options.repo, options.prefix, options.dryRun, options.auto, options.level, options.overrides, options.autoOptions, io.Discard); err != nil {
 		t.Fatalf("run with CLI hook overrides returned error: %v", err)
 	}
 	for _, name := range []string{"pre-ran.txt", "post-ran.txt"} {
@@ -1144,7 +1144,7 @@ func TestEmptyCLIHookFlagsClearConfiguredCommands(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse CLI options: %v", err)
 	}
-	if err := runWithReleaseOptions(options.repo, options.prefix, options.dryRun, options.auto, options.level, options.overrides, io.Discard); err != nil {
+	if err := runWithReleaseOptions(options.repo, options.prefix, options.dryRun, options.auto, options.level, options.overrides, options.autoOptions, io.Discard); err != nil {
 		t.Fatalf("run with cleared hooks returned error: %v", err)
 	}
 	for _, name := range []string{"pre-ran.txt", "post-ran.txt"} {
@@ -1245,7 +1245,7 @@ func TestRunTagCreatesTagWithoutChangelogOrHooks(t *testing.T) {
 	}
 
 	var output bytes.Buffer
-	if err := runTag(repo, "", false, true, noBump, &output); err != nil {
+	if err := runTag(repo, "", false, true, noBump, autoBumpOptions{}, &output); err != nil {
 		t.Fatalf("runTag returned error: %v", err)
 	}
 	assertTagExists(t, repo, "0.1.0")
@@ -1268,7 +1268,7 @@ func TestRunTagDryRun(t *testing.T) {
 	commit(t, repo, "fix: resolve edge case")
 
 	var output bytes.Buffer
-	if err := runTag(repo, "v", true, true, noBump, &output); err != nil {
+	if err := runTag(repo, "v", true, true, noBump, autoBumpOptions{}, &output); err != nil {
 		t.Fatalf("runTag dry-run returned error: %v", err)
 	}
 	assertTagMissing(t, repo, "v0.0.1")
@@ -1282,7 +1282,7 @@ func TestRunTagNoOp(t *testing.T) {
 	commit(t, repo, "docs: update guide")
 
 	var output bytes.Buffer
-	if err := runTag(repo, "", false, true, noBump, &output); err != nil {
+	if err := runTag(repo, "", false, true, noBump, autoBumpOptions{}, &output); err != nil {
 		t.Fatalf("runTag no-op returned error: %v", err)
 	}
 	assertTagMissing(t, repo, "0.0.1")
@@ -1296,7 +1296,7 @@ func TestRunTagManualBump(t *testing.T) {
 	commit(t, repo, "docs: no auto bump")
 
 	var output bytes.Buffer
-	if err := runTag(repo, "v", false, false, majorBump, &output); err != nil {
+	if err := runTag(repo, "v", false, false, majorBump, autoBumpOptions{}, &output); err != nil {
 		t.Fatalf("runTag manual bump returned error: %v", err)
 	}
 	assertTagExists(t, repo, "v1.0.0")
@@ -1306,7 +1306,7 @@ func TestRunTagManualBump(t *testing.T) {
 }
 
 func runWithChangelog(repo, prefix string, output io.Writer) error {
-	return runWithReleaseOptions(repo, prefix, false, true, noBump, changelogOverride(), output)
+	return runWithReleaseOptions(repo, prefix, false, true, noBump, changelogOverride(), autoBumpOptions{}, output)
 }
 
 func changelogOverride() releaseOverrides {
@@ -1354,4 +1354,358 @@ func assertTagMissing(t *testing.T, repo, tag string) {
 	if got := git(t, repo, "tag", "--list", tag); got != "" {
 		t.Fatalf("tag %q unexpectedly exists", tag)
 	}
+}
+
+func TestCLIOptionsAutoBumpThresholdAndSkipContains(t *testing.T) {
+	for _, cmd := range []string{"bump", "tag"} {
+		for _, test := range []struct {
+			input string
+			want  bumpLevel
+		}{
+			{"major", majorBump},
+			{"MAJOR", majorBump},
+			{"Major", majorBump},
+			{"minor", minorBump},
+			{"MINOR", minorBump},
+			{"Minor", minorBump},
+			{"patch", patchBump},
+			{"PATCH", patchBump},
+			{"Patch", patchBump},
+		} {
+			options, err := parseCLIOptions([]string{cmd, "--auto-bump-threshold=" + test.input}, io.Discard)
+			if err != nil {
+				t.Fatalf("parseCLIOptions(%s --auto-bump-threshold=%s) returned error: %v", cmd, test.input, err)
+			}
+			if !options.auto {
+				t.Fatalf("expected auto=true when --auto-bump-threshold is passed")
+			}
+			if options.autoOptions.threshold != test.want {
+				t.Fatalf("%s --auto-bump-threshold=%s got threshold %v, want %v", cmd, test.input, options.autoOptions.threshold, test.want)
+			}
+		}
+
+		options, err := parseCLIOptions([]string{cmd, "--skip-bump-if-message-contains=🍌"}, io.Discard)
+		if err != nil {
+			t.Fatalf("parseCLIOptions(%s --skip-bump-if-message-contains=🍌) returned error: %v", cmd, err)
+		}
+		if !options.auto {
+			t.Fatalf("expected auto=true when --skip-bump-if-message-contains is passed")
+		}
+		if options.autoOptions.skipIfContains != "🍌" {
+			t.Fatalf("%s --skip-bump-if-message-contains=🍌 got %q, want '🍌'", cmd, options.autoOptions.skipIfContains)
+		}
+
+		// Combined flags
+		options, err = parseCLIOptions([]string{cmd, "--auto", "--auto-bump-threshold=minor", "--skip-bump-if-message-contains=[skip-bump]"}, io.Discard)
+		if err != nil {
+			t.Fatalf("parseCLIOptions combined flags returned error: %v", err)
+		}
+		if options.autoOptions.threshold != minorBump || options.autoOptions.skipIfContains != "[skip-bump]" {
+			t.Fatalf("unexpected options for combined flags: %+v", options.autoOptions)
+		}
+
+		// Invalid threshold values
+		for _, invalid := range []string{"invalid", "none", "breaking", "1.0", "feat", "fix"} {
+			if _, err := parseCLIOptions([]string{cmd, "--auto-bump-threshold=" + invalid}, io.Discard); err == nil {
+				t.Errorf("%s --auto-bump-threshold=%s should return error", cmd, invalid)
+			}
+		}
+
+		// Incompatible flag combinations (manual bump with auto-bump threshold or skip message)
+		for _, manualFlag := range []string{"--major", "--minor", "--patch"} {
+			if _, err := parseCLIOptions([]string{cmd, manualFlag, "--auto-bump-threshold=major"}, io.Discard); err == nil {
+				t.Errorf("%s %s --auto-bump-threshold=major should return error", cmd, manualFlag)
+			}
+			if _, err := parseCLIOptions([]string{cmd, manualFlag, "--skip-bump-if-message-contains=🍌"}, io.Discard); err == nil {
+				t.Errorf("%s %s --skip-bump-if-message-contains=🍌 should return error", cmd, manualFlag)
+			}
+		}
+	}
+}
+
+func TestAutoBumpThreshold(t *testing.T) {
+	// Threshold = major
+	t.Run("ThresholdMajor", func(t *testing.T) {
+		repo := newGitRepo(t)
+		commit(t, repo, "fix: simple patch fix")
+		commit(t, repo, "feat: awesome feature")
+
+		var output bytes.Buffer
+		autoOpts := autoBumpOptions{threshold: majorBump}
+		if err := runWithReleaseOptions(repo, "", false, true, noBump, releaseOverrides{}, autoOpts, &output); err != nil {
+			t.Fatalf("runWithReleaseOptions error: %v", err)
+		}
+		assertTagMissing(t, repo, "0.0.1")
+		assertTagMissing(t, repo, "0.1.0")
+		if !strings.Contains(output.String(), "👍 No release-worthy commits") {
+			t.Fatalf("expected no-release message, got %q", output.String())
+		}
+
+		// Now add a breaking change
+		commit(t, repo, "feat!: breaking change release")
+		output.Reset()
+		if err := runWithReleaseOptions(repo, "", false, true, noBump, releaseOverrides{}, autoOpts, &output); err != nil {
+			t.Fatalf("runWithReleaseOptions error: %v", err)
+		}
+		assertTagExists(t, repo, "1.0.0")
+		if !strings.Contains(output.String(), "👍 Created tag 1.0.0 at HEAD.") {
+			t.Fatalf("expected created tag 1.0.0 message, got %q", output.String())
+		}
+	})
+
+	// Threshold = minor
+	t.Run("ThresholdMinor", func(t *testing.T) {
+		repo := newGitRepo(t)
+		commit(t, repo, "fix: simple patch fix")
+
+		var output bytes.Buffer
+		autoOpts := autoBumpOptions{threshold: minorBump}
+		if err := runWithReleaseOptions(repo, "", false, true, noBump, releaseOverrides{}, autoOpts, &output); err != nil {
+			t.Fatalf("runWithReleaseOptions error: %v", err)
+		}
+		assertTagMissing(t, repo, "0.0.1")
+		if !strings.Contains(output.String(), "👍 No release-worthy commits") {
+			t.Fatalf("expected no-release message, got %q", output.String())
+		}
+
+		// Add a feat commit
+		commit(t, repo, "feat: new feature added")
+		output.Reset()
+		if err := runWithReleaseOptions(repo, "", false, true, noBump, releaseOverrides{}, autoOpts, &output); err != nil {
+			t.Fatalf("runWithReleaseOptions error: %v", err)
+		}
+		assertTagExists(t, repo, "0.1.0")
+	})
+
+	// Threshold = patch
+	t.Run("ThresholdPatch", func(t *testing.T) {
+		repo := newGitRepo(t)
+		commit(t, repo, "chore: just chore")
+
+		var output bytes.Buffer
+		autoOpts := autoBumpOptions{threshold: patchBump}
+		if err := runWithReleaseOptions(repo, "", false, true, noBump, releaseOverrides{}, autoOpts, &output); err != nil {
+			t.Fatalf("runWithReleaseOptions error: %v", err)
+		}
+		assertTagMissing(t, repo, "0.0.1")
+
+		commit(t, repo, "fix: bug fix")
+		output.Reset()
+		if err := runWithReleaseOptions(repo, "", false, true, noBump, releaseOverrides{}, autoOpts, &output); err != nil {
+			t.Fatalf("runWithReleaseOptions error: %v", err)
+		}
+		assertTagExists(t, repo, "0.0.1")
+	})
+}
+
+func TestSkipBumpIfMessageContains(t *testing.T) {
+	// Skip with banana emoji in title
+	t.Run("EmojiInTitle", func(t *testing.T) {
+		repo := newGitRepo(t)
+		commit(t, repo, "fix: bundled bug fix 🍌")
+		commit(t, repo, "feat: bundled feature 🍌")
+
+		var output bytes.Buffer
+		autoOpts := autoBumpOptions{skipIfContains: "🍌"}
+		if err := runWithReleaseOptions(repo, "", false, true, noBump, releaseOverrides{}, autoOpts, &output); err != nil {
+			t.Fatalf("runWithReleaseOptions error: %v", err)
+		}
+		assertTagMissing(t, repo, "0.0.1")
+		assertTagMissing(t, repo, "0.1.0")
+		if !strings.Contains(output.String(), "👍 No release-worthy commits") {
+			t.Fatalf("expected no-release message, got %q", output.String())
+		}
+	})
+
+	// Skip with emoji in body
+	t.Run("EmojiInBody", func(t *testing.T) {
+		repo := newGitRepo(t)
+		commit(t, repo, "feat: fancy new thing\n\nThis commit should not trigger bump 🍌\n")
+
+		var output bytes.Buffer
+		autoOpts := autoBumpOptions{skipIfContains: "🍌"}
+		if err := runWithReleaseOptions(repo, "", false, true, noBump, releaseOverrides{}, autoOpts, &output); err != nil {
+			t.Fatalf("runWithReleaseOptions error: %v", err)
+		}
+		assertTagMissing(t, repo, "0.1.0")
+	})
+
+	// Skip affects level determination: feat has 🍌, fix does not -> patch bump
+	t.Run("FeatSkippedFixTriggersPatch", func(t *testing.T) {
+		repo := newGitRepo(t)
+		commit(t, repo, "feat: big new feature 🍌")
+		commit(t, repo, "fix: patch bug fix")
+
+		var output bytes.Buffer
+		autoOpts := autoBumpOptions{skipIfContains: "🍌"}
+		if err := runWithReleaseOptions(repo, "", false, true, noBump, releaseOverrides{}, autoOpts, &output); err != nil {
+			t.Fatalf("runWithReleaseOptions error: %v", err)
+		}
+		assertTagExists(t, repo, "0.0.1")
+		assertTagMissing(t, repo, "0.1.0")
+	})
+
+	// Final commit without skip string triggers release
+	t.Run("FinalCommitTriggersRelease", func(t *testing.T) {
+		repo := newGitRepo(t)
+		commit(t, repo, "fix: fix one 🍌")
+		commit(t, repo, "fix: fix two 🍌")
+		commit(t, repo, "feat: finalize batch release")
+
+		var output bytes.Buffer
+		autoOpts := autoBumpOptions{skipIfContains: "🍌"}
+		if err := runWithReleaseOptions(repo, "", false, true, noBump, releaseOverrides{}, autoOpts, &output); err != nil {
+			t.Fatalf("runWithReleaseOptions error: %v", err)
+		}
+		assertTagExists(t, repo, "0.1.0")
+	})
+}
+
+func TestChangelogIncludesSkippedAndSubThresholdCommits(t *testing.T) {
+	// Test skip contains with changelog
+	t.Run("SkipContainsIncludedInChangelog", func(t *testing.T) {
+		repo := newGitRepo(t)
+		commit(t, repo, "fix: fix one 🍌")
+		commit(t, repo, "feat: feature two 🍌")
+		commit(t, repo, "feat: release batch")
+
+		autoOpts := autoBumpOptions{skipIfContains: "🍌"}
+		overrides := releaseOverrides{changelogMode: changelogOn, changelogModeSet: true}
+		if err := runWithReleaseOptions(repo, "", false, true, noBump, overrides, autoOpts, io.Discard); err != nil {
+			t.Fatalf("runWithReleaseOptions error: %v", err)
+		}
+		assertTagExists(t, repo, "0.1.0")
+
+		changelogBytes, err := os.ReadFile(filepath.Join(repo, "CHANGELOG.md"))
+		if err != nil {
+			t.Fatalf("read CHANGELOG.md: %v", err)
+		}
+		changelog := string(changelogBytes)
+		if !strings.Contains(changelog, "fix: fix one 🍌") {
+			t.Errorf("CHANGELOG.md missing skipped fix commit:\n%s", changelog)
+		}
+		if !strings.Contains(changelog, "feat: feature two 🍌") {
+			t.Errorf("CHANGELOG.md missing skipped feat commit:\n%s", changelog)
+		}
+		if !strings.Contains(changelog, "feat: release batch") {
+			t.Errorf("CHANGELOG.md missing trigger feat commit:\n%s", changelog)
+		}
+	})
+
+	// Test threshold with changelog
+	t.Run("SubThresholdCommitsIncludedInChangelog", func(t *testing.T) {
+		repo := newGitRepo(t)
+		commit(t, repo, "fix: earlier bug fix")
+		commit(t, repo, "feat: minor feature")
+		commit(t, repo, "feat!: major breaking change")
+
+		autoOpts := autoBumpOptions{threshold: majorBump}
+		overrides := releaseOverrides{changelogMode: changelogOn, changelogModeSet: true}
+		if err := runWithReleaseOptions(repo, "", false, true, noBump, overrides, autoOpts, io.Discard); err != nil {
+			t.Fatalf("runWithReleaseOptions error: %v", err)
+		}
+		assertTagExists(t, repo, "1.0.0")
+
+		changelogBytes, err := os.ReadFile(filepath.Join(repo, "CHANGELOG.md"))
+		if err != nil {
+			t.Fatalf("read CHANGELOG.md: %v", err)
+		}
+		changelog := string(changelogBytes)
+		if !strings.Contains(changelog, "fix: earlier bug fix") {
+			t.Errorf("CHANGELOG.md missing fix commit:\n%s", changelog)
+		}
+		if !strings.Contains(changelog, "feat: minor feature") {
+			t.Errorf("CHANGELOG.md missing feat commit:\n%s", changelog)
+		}
+		if !strings.Contains(changelog, "feat!: major breaking change") {
+			t.Errorf("CHANGELOG.md missing breaking commit:\n%s", changelog)
+		}
+	})
+}
+
+func TestAutoBumpCombinedThresholdAndSkipContains(t *testing.T) {
+	repo := newGitRepo(t)
+	// Commit 1: feat with banana (skipped by contains)
+	commit(t, repo, "feat: banana feature 🍌")
+	// Commit 2: fix without banana (level is patch, but threshold is minor -> skipped by threshold)
+	commit(t, repo, "fix: small patch")
+
+	var output bytes.Buffer
+	autoOpts := autoBumpOptions{threshold: minorBump, skipIfContains: "🍌"}
+	if err := runWithReleaseOptions(repo, "", false, true, noBump, releaseOverrides{}, autoOpts, &output); err != nil {
+		t.Fatalf("runWithReleaseOptions error: %v", err)
+	}
+	assertTagMissing(t, repo, "0.0.1")
+	assertTagMissing(t, repo, "0.1.0")
+
+	// Commit 3: feat without banana (level is minor >= threshold minor -> triggers release)
+	commit(t, repo, "feat: real new feature")
+	output.Reset()
+	overrides := releaseOverrides{changelogMode: changelogOn, changelogModeSet: true}
+	if err := runWithReleaseOptions(repo, "", false, true, noBump, overrides, autoOpts, &output); err != nil {
+		t.Fatalf("runWithReleaseOptions error: %v", err)
+	}
+	assertTagExists(t, repo, "0.1.0")
+
+	changelogBytes, err := os.ReadFile(filepath.Join(repo, "CHANGELOG.md"))
+	if err != nil {
+		t.Fatalf("read CHANGELOG.md: %v", err)
+	}
+	changelog := string(changelogBytes)
+	if !strings.Contains(changelog, "feat: banana feature 🍌") || !strings.Contains(changelog, "fix: small patch") || !strings.Contains(changelog, "feat: real new feature") {
+		t.Errorf("CHANGELOG.md missing commits:\n%s", changelog)
+	}
+}
+
+func TestEndToEndAutoBumpFlags(t *testing.T) {
+	binary := buildGittan(t)
+
+	// Test threshold major CLI
+	t.Run("ThresholdMajorCLI", func(t *testing.T) {
+		repo := newGitRepo(t)
+		commit(t, repo, "feat: add user profile")
+
+		stdout, stderr, err := runGittan(t, binary, "bump", "--auto", "--auto-bump-threshold=major", "--repo", repo)
+		if err != nil || !strings.Contains(stdout, "👍 No release-worthy commits") {
+			t.Fatalf("unexpected output: stdout=%q, stderr=%q, err=%v", stdout, stderr, err)
+		}
+		assertTagMissing(t, repo, "0.1.0")
+
+		// Dry-run should produce no output
+		stdout, stderr, err = runGittan(t, binary, "bump", "--auto", "--auto-bump-threshold=major", "--dry-run", "--repo", repo)
+		if err != nil || stdout != "" {
+			t.Fatalf("dry-run expected empty output, got stdout=%q, stderr=%q, err=%v", stdout, stderr, err)
+		}
+
+		commit(t, repo, "feat!: major rewrite")
+		stdout, stderr, err = runGittan(t, binary, "bump", "--auto", "--auto-bump-threshold=major", "--dry-run", "--repo", repo)
+		if err != nil || stdout != "1.0.0\n" {
+			t.Fatalf("dry-run expected '1.0.0\\n', got stdout=%q, stderr=%q, err=%v", stdout, stderr, err)
+		}
+
+		stdout, stderr, err = runGittan(t, binary, "bump", "--auto", "--auto-bump-threshold=major", "--repo", repo)
+		if err != nil || !strings.Contains(stdout, "👍 Created tag 1.0.0 at HEAD.") {
+			t.Fatalf("bump expected success, got stdout=%q, stderr=%q, err=%v", stdout, stderr, err)
+		}
+		assertTagExists(t, repo, "1.0.0")
+	})
+
+	// Test skip contains CLI
+	t.Run("SkipContainsCLI", func(t *testing.T) {
+		repo := newGitRepo(t)
+		commit(t, repo, "fix: fix bug 🍌")
+
+		stdout, stderr, err := runGittan(t, binary, "bump", "--auto", "--skip-bump-if-message-contains=🍌", "--repo", repo)
+		if err != nil || !strings.Contains(stdout, "👍 No release-worthy commits") {
+			t.Fatalf("unexpected output: stdout=%q, stderr=%q, err=%v", stdout, stderr, err)
+		}
+		assertTagMissing(t, repo, "0.0.1")
+
+		commit(t, repo, "fix: actual bug fix")
+		stdout, stderr, err = runGittan(t, binary, "bump", "--auto", "--skip-bump-if-message-contains=🍌", "--repo", repo)
+		if err != nil || !strings.Contains(stdout, "👍 Created tag 0.0.1 at HEAD.") {
+			t.Fatalf("bump expected success, got stdout=%q, stderr=%q, err=%v", stdout, stderr, err)
+		}
+		assertTagExists(t, repo, "0.0.1")
+	})
 }

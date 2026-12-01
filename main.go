@@ -40,7 +40,7 @@ func main() {
 	}
 	switch options.command {
 	case cmdTag:
-		if err := runTag(options.repo, options.prefix, options.dryRun, options.auto, options.level, os.Stdout); err != nil {
+		if err := runTag(options.repo, options.prefix, options.dryRun, options.auto, options.level, options.autoOptions, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "gittan:", err)
 			os.Exit(1)
 		}
@@ -50,7 +50,7 @@ func main() {
 			os.Exit(1)
 		}
 	case cmdBump:
-		if err := runWithReleaseOptions(options.repo, options.prefix, options.dryRun, options.auto, options.level, options.overrides, os.Stdout); err != nil {
+		if err := runWithReleaseOptions(options.repo, options.prefix, options.dryRun, options.auto, options.level, options.overrides, options.autoOptions, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "gittan:", err)
 			os.Exit(1)
 		}
@@ -77,6 +77,11 @@ const (
 	cmdVersion   commandKind = "version"
 )
 
+type autoBumpOptions struct {
+	threshold      bumpLevel
+	skipIfContains string
+}
+
 type cliOptions struct {
 	command       commandKind
 	repo          string
@@ -86,6 +91,7 @@ type cliOptions struct {
 	level         bumpLevel
 	changelogMode changelogMode
 	overrides     releaseOverrides
+	autoOptions   autoBumpOptions
 }
 
 type changelogMode string
@@ -119,6 +125,49 @@ type optionalBoolFlag struct {
 type optionalChangelogFlag struct {
 	value changelogMode
 	set   bool
+}
+
+type autoBumpThresholdFlag struct {
+	value bumpLevel
+	set   bool
+}
+
+func (flag *autoBumpThresholdFlag) String() string {
+	switch flag.value {
+	case majorBump:
+		return "major"
+	case minorBump:
+		return "minor"
+	case patchBump:
+		return "patch"
+	default:
+		return ""
+	}
+}
+
+func (flag *autoBumpThresholdFlag) Set(value string) error {
+	trimmed := strings.ToLower(strings.TrimSpace(value))
+	if trimmed == "" {
+		flag.value = noBump
+		flag.set = false
+		return nil
+	}
+	switch trimmed {
+	case "major":
+		flag.value = majorBump
+		flag.set = true
+		return nil
+	case "minor":
+		flag.value = minorBump
+		flag.set = true
+		return nil
+	case "patch":
+		flag.value = patchBump
+		flag.set = true
+		return nil
+	default:
+		return fmt.Errorf("invalid auto-bump-threshold %q; must be major, minor, or patch", value)
+	}
 }
 
 func (flag *optionalChangelogFlag) String() string {
@@ -200,6 +249,8 @@ func parseCLIOptions(args []string, errorOutput io.Writer) (cliOptions, error) {
 		flags.SetOutput(errorOutput)
 		var repo, prefix string
 		var dryRun, auto, major, minor, patch bool
+		var autoBumpThreshold autoBumpThresholdFlag
+		var skipBumpIfMessageContains string
 		flags.StringVar(&repo, "repo", ".", "Git repository to inspect")
 		flags.StringVar(&repo, "r", ".", "Git repository to inspect (shorthand)")
 		flags.StringVar(&prefix, "prefix", "", "version tag prefix (defaults to no prefix)")
@@ -211,6 +262,8 @@ func parseCLIOptions(args []string, errorOutput io.Writer) (cliOptions, error) {
 		flags.BoolVar(&major, "major", false, "increment the major version without inspecting commit history")
 		flags.BoolVar(&minor, "minor", false, "increment the minor version without inspecting commit history")
 		flags.BoolVar(&patch, "patch", false, "increment the patch version without inspecting commit history")
+		flags.Var(&autoBumpThreshold, "auto-bump-threshold", "minimum bump level required to trigger an automatic bump (major, minor, or patch)")
+		flags.StringVar(&skipBumpIfMessageContains, "skip-bump-if-message-contains", "", "skip commits containing this string from triggering an automatic bump")
 		if err := flags.Parse(subArgs); err != nil {
 			return cliOptions{}, err
 		}
@@ -242,6 +295,16 @@ func parseCLIOptions(args []string, errorOutput io.Writer) (cliOptions, error) {
 			fmt.Fprintln(errorOutput, err)
 			return cliOptions{}, err
 		}
+		if (major || minor || patch) && autoBumpThreshold.set {
+			err := errors.New("--auto-bump-threshold cannot be combined with --major, --minor, or --patch")
+			fmt.Fprintln(errorOutput, err)
+			return cliOptions{}, err
+		}
+		if (major || minor || patch) && skipBumpIfMessageContains != "" {
+			err := errors.New("--skip-bump-if-message-contains cannot be combined with --major, --minor, or --patch")
+			fmt.Fprintln(errorOutput, err)
+			return cliOptions{}, err
+		}
 		if dryRun && selected == 0 {
 			err := errors.New("--dry-run requires an explicit --auto, --major, --minor, or --patch flag")
 			fmt.Fprintln(errorOutput, err)
@@ -257,6 +320,10 @@ func parseCLIOptions(args []string, errorOutput io.Writer) (cliOptions, error) {
 			dryRun:  dryRun,
 			auto:    auto,
 			level:   level,
+			autoOptions: autoBumpOptions{
+				threshold:      autoBumpThreshold.value,
+				skipIfContains: skipBumpIfMessageContains,
+			},
 		}, nil
 
 	case "changelog":
@@ -315,6 +382,8 @@ func parseCLIOptions(args []string, errorOutput io.Writer) (cliOptions, error) {
 		var preBump, postBump stringListFlag
 		var updateChangelog optionalBoolFlag
 		var changelog optionalChangelogFlag
+		var autoBumpThreshold autoBumpThresholdFlag
+		var skipBumpIfMessageContains string
 		flags.StringVar(&repo, "repo", ".", "Git repository to inspect")
 		flags.StringVar(&repo, "r", ".", "Git repository to inspect (shorthand)")
 		flags.StringVar(&prefix, "prefix", "", "version tag prefix (defaults to no prefix)")
@@ -326,6 +395,8 @@ func parseCLIOptions(args []string, errorOutput io.Writer) (cliOptions, error) {
 		flags.BoolVar(&major, "major", false, "increment the major version without inspecting commit history")
 		flags.BoolVar(&minor, "minor", false, "increment the minor version without inspecting commit history")
 		flags.BoolVar(&patch, "patch", false, "increment the patch version without inspecting commit history")
+		flags.Var(&autoBumpThreshold, "auto-bump-threshold", "minimum bump level required to trigger an automatic bump (major, minor, or patch)")
+		flags.StringVar(&skipBumpIfMessageContains, "skip-bump-if-message-contains", "", "skip commits containing this string from triggering an automatic bump")
 		flags.Var(&preBump, "pre-bump", "run a pre-bump shell command (repeatable; an empty value clears configured commands)")
 		flags.Var(&postBump, "post-bump", "run a post-bump shell command (repeatable; an empty value clears configured commands)")
 		flags.Var(&updateChangelog, "update-changelog", "update CHANGELOG.md for this release (true or false)")
@@ -359,6 +430,16 @@ func parseCLIOptions(args []string, errorOutput io.Writer) (cliOptions, error) {
 		}
 		if selected > 1 {
 			err := errors.New("choose only one of --auto, --major, --minor, or --patch")
+			fmt.Fprintln(errorOutput, err)
+			return cliOptions{}, err
+		}
+		if (major || minor || patch) && autoBumpThreshold.set {
+			err := errors.New("--auto-bump-threshold cannot be combined with --major, --minor, or --patch")
+			fmt.Fprintln(errorOutput, err)
+			return cliOptions{}, err
+		}
+		if (major || minor || patch) && skipBumpIfMessageContains != "" {
+			err := errors.New("--skip-bump-if-message-contains cannot be combined with --major, --minor, or --patch")
 			fmt.Fprintln(errorOutput, err)
 			return cliOptions{}, err
 		}
@@ -404,6 +485,10 @@ func parseCLIOptions(args []string, errorOutput io.Writer) (cliOptions, error) {
 				updateChangelogSet: updateChangelog.set,
 				changelogMode:      changelog.value,
 				changelogModeSet:   changelog.set,
+			},
+			autoOptions: autoBumpOptions{
+				threshold:      autoBumpThreshold.value,
+				skipIfContains: skipBumpIfMessageContains,
 			},
 		}, nil
 
@@ -461,11 +546,11 @@ func runWithOptions(repo, prefix string, dryRun bool, output io.Writer) error {
 }
 
 func runWithBumpOptions(repo, prefix string, dryRun, auto bool, manualLevel bumpLevel, output io.Writer) error {
-	return runWithReleaseOptions(repo, prefix, dryRun, auto, manualLevel, releaseOverrides{}, output)
+	return runWithReleaseOptions(repo, prefix, dryRun, auto, manualLevel, releaseOverrides{}, autoBumpOptions{}, output)
 }
 
-func runTag(repo, prefix string, dryRun, auto bool, manualLevel bumpLevel, output io.Writer) error {
-	tag, _, head, skip, err := determineNextRelease(repo, prefix, auto, manualLevel)
+func runTag(repo, prefix string, dryRun, auto bool, manualLevel bumpLevel, autoOpts autoBumpOptions, output io.Writer) error {
+	tag, _, head, skip, err := determineNextRelease(repo, prefix, auto, manualLevel, autoOpts)
 	if err != nil {
 		return err
 	}
@@ -498,7 +583,7 @@ func runLatest(repo, prefix string, output io.Writer) error {
 	return nil
 }
 
-func determineNextRelease(repo, prefix string, auto bool, manualLevel bumpLevel) (string, string, string, bool, error) {
+func determineNextRelease(repo, prefix string, auto bool, manualLevel bumpLevel, autoOpts autoBumpOptions) (string, string, string, bool, error) {
 	head, err := gitOutput(repo, "rev-parse", "--verify", "HEAD")
 	if err != nil {
 		return "", "", "", false, fmt.Errorf("cannot read repository HEAD: %w", err)
@@ -525,13 +610,20 @@ func determineNextRelease(repo, prefix string, auto bool, manualLevel bumpLevel)
 			if message == "" {
 				continue
 			}
+			if autoOpts.skipIfContains != "" && strings.Contains(message, autoOpts.skipIfContains) {
+				continue
+			}
 			candidate := classifyCommit(message)
 			if candidate > level {
 				level = candidate
 			}
 		}
 	}
-	if auto && level == noBump {
+	minThreshold := patchBump
+	if autoOpts.threshold != noBump {
+		minThreshold = autoOpts.threshold
+	}
+	if auto && (level == noBump || level < minThreshold) {
 		return "", baseTag, head, true, nil
 	}
 
@@ -574,8 +666,8 @@ func latestVersionTag(repo, prefix string) (string, semVer, error) {
 	return baseTag, baseVersion, nil
 }
 
-func runWithReleaseOptions(repo, prefix string, dryRun, auto bool, manualLevel bumpLevel, overrides releaseOverrides, output io.Writer) error {
-	tag, baseTag, head, skip, err := determineNextRelease(repo, prefix, auto, manualLevel)
+func runWithReleaseOptions(repo, prefix string, dryRun, auto bool, manualLevel bumpLevel, overrides releaseOverrides, autoOpts autoBumpOptions, output io.Writer) error {
+	tag, baseTag, head, skip, err := determineNextRelease(repo, prefix, auto, manualLevel, autoOpts)
 	if err != nil {
 		return err
 	}
