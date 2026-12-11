@@ -653,7 +653,7 @@ func TestChangelogFormatting(t *testing.T) {
 					if command == "changelog" {
 						err = runStandaloneChangelogWithOverrides(repo, "", options.changelogMode, options.overrides, io.Discard)
 					} else {
-						err = runWithReleaseOptions(repo, "", false, true, noBump, options.overrides, io.Discard)
+						err = runWithReleaseOptions(repo, "", false, true, noBump, options.overrides, options.autoOptions, io.Discard)
 					}
 					if err != nil {
 						t.Fatal(err)
