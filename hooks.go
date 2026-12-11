@@ -20,6 +20,8 @@ type releaseOverrides struct {
 	updateChangelogSet bool
 	changelogMode      changelogMode
 	changelogModeSet   bool
+	changelogFormat    string
+	changelogFormatSet bool
 }
 
 type releaseSettings struct {
@@ -29,6 +31,7 @@ type releaseSettings struct {
 	postScript      string
 	updateChangelog bool
 	changelogMode   changelogMode
+	changelogFormat string
 }
 
 func loadReleaseSettings(repo string, overrides releaseOverrides) (releaseSettings, error) {
@@ -39,11 +42,12 @@ func loadReleaseSettings(repo string, overrides releaseOverrides) (releaseSettin
 		return releaseSettings{}, fmt.Errorf("cannot access gittan.toml: %w", statErr)
 	}
 
-	settings := releaseSettings{changelogMode: changelogOff}
+	settings := releaseSettings{changelogMode: changelogOff, changelogFormat: defaultChangelogFormat}
 	if configExists {
 		var config struct {
 			General struct {
-				UpdateChangelog bool `toml:"update-changelog"`
+				UpdateChangelog bool    `toml:"update-changelog"`
+				ChangelogFormat *string `toml:"changelog-fmt"`
 			} `toml:"general"`
 			PreBump struct {
 				Commands []string `toml:"commands"`
@@ -58,6 +62,9 @@ func loadReleaseSettings(repo string, overrides releaseOverrides) (releaseSettin
 		settings.preCommands = config.PreBump.Commands
 		settings.postCommands = config.PostBump.Commands
 		settings.updateChangelog = config.General.UpdateChangelog
+		if config.General.ChangelogFormat != nil {
+			settings.changelogFormat = *config.General.ChangelogFormat
+		}
 		if settings.updateChangelog {
 			settings.changelogMode = changelogOn
 		}
@@ -104,6 +111,9 @@ func loadReleaseSettings(repo string, overrides releaseOverrides) (releaseSettin
 	if overrides.changelogModeSet {
 		settings.changelogMode = overrides.changelogMode
 		settings.updateChangelog = overrides.changelogMode != changelogOff
+	}
+	if overrides.changelogFormatSet {
+		settings.changelogFormat = overrides.changelogFormat
 	}
 	if err := validateCommands("pre-bump", settings.preCommands); err != nil {
 		return releaseSettings{}, err
