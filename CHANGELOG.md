@@ -1,3 +1,9 @@
+<!-- gittan:release-start 0.7.0 -->
+## 🚀 0.7.0 — 2026-12-12 🌟
+
+- ✨ feat: add fine grained changelog format control
+<!-- gittan:release-end 0.7.0 -->
+
 <!-- gittan:release-start 0.6.0 -->
 ## 🚀 0.6.0 — 2026-12-01 🪅
 
