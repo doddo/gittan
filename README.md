@@ -81,7 +81,26 @@ Types must be followed by a colon, a space, and a non-empty description; an opti
 
 `--changelog` accepts three case-insensitive modes. `OFF` does not change `CHANGELOG.md` and is the default; `ON` prepends an entry containing release-worthy commits since the latest matching tag (or all release-worthy commits if no tag matches); `FULL` replaces the file with individual entries for each tag (plus any unreleased commits), following the same format as if they had been created individually. Non-release commits such as `chore`, `ci`, and invalid messages are excluded in both modes. Use `gittan changelog --changelog ON` or `gittan changelog --changelog FULL` (or simply `gittan changelog`) to update the changelog without creating a tag or running hooks; standalone entries for unreleased commits are titled `Unreleased`. With `gittan bump` (and for tagged versions in `FULL` mode), each entry heading includes the tag name, the release date (`YYYY-MM-DD`), and a festive emoji. Each generated entry is delimited by HTML comments and includes commit-type emojis.
 
-For compatibility, `--update-changelog` maps to `ON`, `--update-changelog=false` maps to `OFF`, and `[general] update-changelog = true` in `gittan.toml` enables `ON` for releases. The `--changelog` mode overrides the TOML setting. `--dry-run` requires an explicit bump flag and cannot be combined with either changelog flag. Automatic no-ops and dry runs do not write a changelog.
+For compatibility, `--update-changelog` maps to `ON`, `--update-changelog=false` maps to `OFF`, and `[general] update-changelog = true` in `gittan.toml` enables `ON` for releases. The `--changelog` mode overrides the TOML setting. `--dry-run` requires an explicit bump flag and cannot be combined with changelog flags. Automatic no-ops and dry runs do not write a changelog.
+
+Use `--changelog-fmt` (or `--changelog-format`) with `bump` or `changelog` to format each commit entry. The default is `- %CHANGELOG_EMOJI% %MESSAGE%`. The format includes any desired list marker; a newline is added after each entry. Unknown placeholders are left unchanged.
+
+| Placeholder | Value |
+| --- | --- |
+| `%CHANGELOG_EMOJI%` | Emoji for the change type |
+| `%MESSAGE%` | Commit subject, including its conventional type and scope |
+| `%SHA%` | Full commit hash |
+| `%AUTHOR%` | Git author name |
+| `%EMAIL%` | Git author email |
+
+For example, `gittan changelog --changelog-fmt '- %MESSAGE% ([commit](https://example.com/commit/%SHA%)) — %AUTHOR%'`. To set a default for both commands, add this to `gittan.toml`:
+
+```toml
+[general]
+changelog-fmt = '- %CHANGELOG_EMOJI% %MESSAGE% — %AUTHOR%'
+```
+
+The command-line format overrides the TOML setting, including when explicitly empty.
 
 ## Pre- and post-bump hooks
 

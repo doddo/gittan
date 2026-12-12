@@ -619,6 +619,65 @@ func TestCLIChangelogModesAndStandaloneSelection(t *testing.T) {
 	}
 }
 
+func TestChangelogFormatting(t *testing.T) {
+	for _, command := range []string{"changelog", "bump"} {
+		for _, mode := range []string{"ON", "FULL"} {
+			for _, source := range []string{"config", "--changelog-fmt", "--changelog-format"} {
+				t.Run(command+"/"+mode+"/"+source, func(t *testing.T) {
+					repo := newGitRepo(t)
+					commit(t, repo, "fix: first %AUTHOR%")
+					first := git(t, repo, "rev-parse", "HEAD")
+					if mode == "FULL" {
+						git(t, repo, "tag", "0.0.1")
+					}
+					commit(t, repo, "feat: second")
+					second := git(t, repo, "rev-parse", "HEAD")
+					author := git(t, repo, "log", "-1", "--format=%an")
+					email := git(t, repo, "log", "-1", "--format=%ae")
+					format := "%CHANGELOG_EMOJI%|%MESSAGE%|%SHA%|%AUTHOR%|%EMAIL%|%UNKNOWN%"
+					configFormat := format
+					if source != "config" {
+						configFormat = "wrong"
+					}
+					if err := os.WriteFile(filepath.Join(repo, "gittan.toml"), []byte("[general]\nchangelog-fmt = '"+configFormat+"'\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					args := []string{command, "--repo", repo, "--changelog", mode}
+					if source != "config" {
+						args = append(args, source, format)
+					}
+					options, err := parseCLIOptions(args, io.Discard)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if command == "changelog" {
+						err = runStandaloneChangelogWithOverrides(repo, "", options.changelogMode, options.overrides, io.Discard)
+					} else {
+						err = runWithReleaseOptions(repo, "", false, true, noBump, options.overrides, options.autoOptions, io.Discard)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					contents, err := os.ReadFile(filepath.Join(repo, "CHANGELOG.md"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					want := "✨|feat: second|" + second + "|" + author + "|" + email + "|%UNKNOWN%"
+					if !strings.Contains(string(contents), want) {
+						t.Fatalf("missing %q in %s", want, contents)
+					}
+					if mode == "FULL" {
+						want = "🐛|fix: first %AUTHOR%|" + first + "|" + author + "|" + email + "|%UNKNOWN%"
+						if !strings.Contains(string(contents), want) {
+							t.Fatalf("missing %q in %s", want, contents)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestStandaloneChangelogOnPrependsOnlyReleaseCommitsSinceTag(t *testing.T) {
 	repo := newGitRepo(t)
 	commit(t, repo, "fix: already released")

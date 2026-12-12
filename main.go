@@ -45,7 +45,7 @@ func main() {
 			os.Exit(1)
 		}
 	case cmdChangelog:
-		if err := runStandaloneChangelog(options.repo, options.prefix, options.changelogMode, os.Stdout); err != nil {
+		if err := runStandaloneChangelogWithOverrides(options.repo, options.prefix, options.changelogMode, options.overrides, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "gittan:", err)
 			os.Exit(1)
 		}
@@ -101,6 +101,21 @@ const (
 	changelogOn   changelogMode = "ON"
 	changelogFull changelogMode = "FULL"
 )
+
+const defaultChangelogFormat = "- %CHANGELOG_EMOJI% %MESSAGE%"
+
+type optionalStringFlag struct {
+	value string
+	set   bool
+}
+
+func (flag *optionalStringFlag) String() string { return flag.value }
+
+func (flag *optionalStringFlag) Set(value string) error {
+	flag.value = value
+	flag.set = true
+	return nil
+}
 
 type stringListFlag struct {
 	values []string
@@ -332,6 +347,7 @@ func parseCLIOptions(args []string, errorOutput io.Writer) (cliOptions, error) {
 		var repo, prefix string
 		var updateChangelog optionalBoolFlag
 		var changelog optionalChangelogFlag
+		var changelogFormat optionalStringFlag
 		flags.StringVar(&repo, "repo", ".", "Git repository to inspect")
 		flags.StringVar(&repo, "r", ".", "Git repository to inspect (shorthand)")
 		flags.StringVar(&prefix, "prefix", "", "version tag prefix (defaults to no prefix)")
@@ -339,6 +355,8 @@ func parseCLIOptions(args []string, errorOutput io.Writer) (cliOptions, error) {
 		flags.Var(&updateChangelog, "update-changelog", "update CHANGELOG.md for this release (true or false)")
 		flags.Var(&changelog, "changelog", "write CHANGELOG.md: OFF, ON (since latest tag), or FULL (all commits)")
 		flags.Var(&changelog, "c", "write CHANGELOG.md: OFF, ON (since latest tag), or FULL (all commits) (shorthand)")
+		flags.Var(&changelogFormat, "changelog-fmt", "format each changelog entry")
+		flags.Var(&changelogFormat, "changelog-format", "format each changelog entry (alias)")
 		if err := flags.Parse(subArgs); err != nil {
 			return cliOptions{}, err
 		}
@@ -371,6 +389,8 @@ func parseCLIOptions(args []string, errorOutput io.Writer) (cliOptions, error) {
 				updateChangelogSet: updateChangelog.set,
 				changelogMode:      changelog.value,
 				changelogModeSet:   changelog.set,
+				changelogFormat:    changelogFormat.value,
+				changelogFormatSet: changelogFormat.set,
 			},
 		}, nil
 
@@ -384,6 +404,7 @@ func parseCLIOptions(args []string, errorOutput io.Writer) (cliOptions, error) {
 		var changelog optionalChangelogFlag
 		var autoBumpThreshold autoBumpThresholdFlag
 		var skipBumpIfMessageContains string
+		var changelogFormat optionalStringFlag
 		flags.StringVar(&repo, "repo", ".", "Git repository to inspect")
 		flags.StringVar(&repo, "r", ".", "Git repository to inspect (shorthand)")
 		flags.StringVar(&prefix, "prefix", "", "version tag prefix (defaults to no prefix)")
@@ -402,6 +423,8 @@ func parseCLIOptions(args []string, errorOutput io.Writer) (cliOptions, error) {
 		flags.Var(&updateChangelog, "update-changelog", "update CHANGELOG.md for this release (true or false)")
 		flags.Var(&changelog, "changelog", "write CHANGELOG.md: OFF, ON (since latest tag), or FULL (all commits)")
 		flags.Var(&changelog, "c", "write CHANGELOG.md: OFF, ON (since latest tag), or FULL (all commits) (shorthand)")
+		flags.Var(&changelogFormat, "changelog-fmt", "format each changelog entry")
+		flags.Var(&changelogFormat, "changelog-format", "format each changelog entry (alias)")
 		if err := flags.Parse(subArgs); err != nil {
 			return cliOptions{}, err
 		}
@@ -453,7 +476,7 @@ func parseCLIOptions(args []string, errorOutput io.Writer) (cliOptions, error) {
 			fmt.Fprintln(errorOutput, err)
 			return cliOptions{}, err
 		}
-		if dryRun && (changelog.set || updateChangelog.set) {
+		if dryRun && (changelog.set || updateChangelog.set || changelogFormat.set) {
 			err := errors.New("--dry-run cannot be combined with changelog flags")
 			fmt.Fprintln(errorOutput, err)
 			return cliOptions{}, err
@@ -485,6 +508,8 @@ func parseCLIOptions(args []string, errorOutput io.Writer) (cliOptions, error) {
 				updateChangelogSet: updateChangelog.set,
 				changelogMode:      changelog.value,
 				changelogModeSet:   changelog.set,
+				changelogFormat:    changelogFormat.value,
+				changelogFormatSet: changelogFormat.set,
 			},
 			autoOptions: autoBumpOptions{
 				threshold:      autoBumpThreshold.value,
@@ -694,22 +719,22 @@ func runWithReleaseOptions(repo, prefix string, dryRun, auto bool, manualLevel b
 	var changelog string
 	if settings.changelogMode == changelogFull {
 		var err error
-		changelog, err = generateFullChangelog(repo, prefix, head, tag)
+		changelog, err = generateFullChangelog(repo, prefix, head, tag, settings.changelogFormat)
 		if err != nil {
 			return fmt.Errorf("pre-bump completed, but cannot generate CHANGELOG.md: %w", err)
 		}
 	} else if settings.changelogMode == changelogOn {
-		messages, err := gitCommitMessages(repo, baseTag, head)
+		messages, err := gitChangelogCommits(repo, baseTag, head)
 		if err != nil {
 			return fmt.Errorf("pre-bump completed, but cannot read commit history for CHANGELOG.md: %w", err)
 		}
-		messages = releaseMessages(messages)
+		messages = releaseCommits(messages)
 		existingChangelog, err := os.ReadFile(changelogPath)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("pre-bump completed, but cannot read CHANGELOG.md: %w", err)
 		}
 		date := time.Now().Format("2006-01-02")
-		entry := renderChangelogEntry(tag, date, messages)
+		entry := renderFormattedChangelogEntry(tag, date, messages, settings.changelogFormat)
 		changelog = prependChangelog(string(existingChangelog), entry)
 	}
 
@@ -745,16 +770,26 @@ func renderChangelogMode(existing, tag string, messages []string, mode changelog
 }
 
 func renderChangelogEntry(tag, date string, messages []string) string {
+	commits := make([]changelogCommit, len(messages))
+	for i, message := range messages {
+		commits[i].message = message
+	}
+	return renderFormattedChangelogEntry(tag, date, commits, defaultChangelogFormat)
+}
+
+func renderFormattedChangelogEntry(tag, date string, commits []changelogCommit, format string) string {
 	var entry strings.Builder
 	if date != "" {
 		fmt.Fprintf(&entry, "<!-- gittan:release-start %s -->\n## 🚀 %s — %s %s\n\n", tag, tag, date, festiveEmoji(tag))
 	} else {
 		fmt.Fprintf(&entry, "<!-- gittan:release-start %s -->\n## 🚀 %s %s\n\n", tag, tag, festiveEmoji(tag))
 	}
-	for _, message := range messages {
-		subject := strings.TrimSpace(strings.SplitN(message, "\n", 2)[0])
+	for _, commit := range commits {
+		subject := strings.TrimSpace(strings.SplitN(commit.message, "\n", 2)[0])
 		if subject != "" {
-			fmt.Fprintf(&entry, "- %s %s\n", changelogEmoji(message), subject)
+			replacer := strings.NewReplacer("%CHANGELOG_EMOJI%", changelogEmoji(commit.message), "%MESSAGE%", subject, "%SHA%", commit.sha, "%AUTHOR%", commit.author, "%EMAIL%", commit.email)
+			entry.WriteString(replacer.Replace(format))
+			entry.WriteByte('\n')
 		}
 	}
 	fmt.Fprintf(&entry, "<!-- gittan:release-end %s -->\n", tag)
@@ -802,7 +837,7 @@ type versionTag struct {
 	date    string
 }
 
-func generateFullChangelog(repo, prefix, head, newTag string) (string, error) {
+func generateFullChangelog(repo, prefix, head, newTag, format string) (string, error) {
 	tagsOutput, err := gitOutput(repo, "tag", "--list")
 	if err != nil {
 		return "", err
@@ -850,13 +885,13 @@ func generateFullChangelog(repo, prefix, head, newTag string) (string, error) {
 		if len(versionTags) > 0 {
 			latestTag = versionTags[len(versionTags)-1].name
 		}
-		unreleasedMessages, err := gitCommitMessages(repo, latestTag, head)
+		unreleasedMessages, err := gitChangelogCommits(repo, latestTag, head)
 		if err != nil {
 			return "", fmt.Errorf("cannot read commit history for CHANGELOG.md: %w", err)
 		}
-		unreleasedMessages = releaseMessages(unreleasedMessages)
+		unreleasedMessages = releaseCommits(unreleasedMessages)
 		if len(unreleasedMessages) > 0 {
-			unreleasedEntry = renderChangelogEntry("Unreleased", "", unreleasedMessages)
+			unreleasedEntry = renderFormattedChangelogEntry("Unreleased", "", unreleasedMessages, format)
 		}
 	}
 
@@ -874,12 +909,12 @@ func generateFullChangelog(repo, prefix, head, newTag string) (string, error) {
 		if target == newTag {
 			target = head
 		}
-		messages, err := gitCommitMessages(repo, base, target)
+		messages, err := gitChangelogCommits(repo, base, target)
 		if err != nil {
 			return "", fmt.Errorf("cannot read commit history for tag %s: %w", versionTags[i].name, err)
 		}
-		messages = releaseMessages(messages)
-		entry := renderChangelogEntry(versionTags[i].name, versionTags[i].date, messages)
+		messages = releaseCommits(messages)
+		entry := renderFormattedChangelogEntry(versionTags[i].name, versionTags[i].date, messages, format)
 		entries = append(entries, entry)
 	}
 
@@ -893,41 +928,51 @@ func generateFullChangelog(repo, prefix, head, newTag string) (string, error) {
 	return result.String(), nil
 }
 
-func gitCommitMessages(repo, baseTag, head string) ([]string, error) {
-	args := []string{"log", "--format=%B%x00", head}
+type changelogCommit struct {
+	sha, author, email, message string
+}
+
+func gitChangelogCommits(repo, baseTag, head string) ([]changelogCommit, error) {
+	args := []string{"log", "-z", "--format=%H%x00%an%x00%ae%x00%B", head}
 	if baseTag != "" {
-		args = []string{"log", "--format=%B%x00", baseTag + ".." + head}
+		args[len(args)-1] = baseTag + ".." + head
 	}
 	log, err := gitOutput(repo, args...)
 	if err != nil {
 		return nil, err
 	}
-	messages := make([]string, 0)
-	for _, message := range strings.Split(log, "\x00") {
-		message = strings.TrimSpace(message)
-		if message != "" {
-			messages = append(messages, message)
-		}
+	fields := strings.Split(log, "\x00")
+	commits := make([]changelogCommit, 0, len(fields)/4)
+	for i := 0; i+3 < len(fields); i += 4 {
+		commits = append(commits, changelogCommit{fields[i], fields[i+1], fields[i+2], strings.TrimSpace(fields[i+3])})
 	}
-	return messages, nil
+	return commits, nil
 }
 
-func releaseMessages(messages []string) []string {
-	releases := make([]string, 0, len(messages))
-	for _, message := range messages {
-		if classifyCommit(message) != noBump {
-			releases = append(releases, message)
+func releaseCommits(commits []changelogCommit) []changelogCommit {
+	releases := make([]changelogCommit, 0, len(commits))
+	for _, commit := range commits {
+		if classifyCommit(commit.message) != noBump {
+			releases = append(releases, commit)
 		}
 	}
 	return releases
 }
 
 func runStandaloneChangelog(repo, prefix string, mode changelogMode, output io.Writer) error {
+	return runStandaloneChangelogWithOverrides(repo, prefix, mode, releaseOverrides{}, output)
+}
+
+func runStandaloneChangelogWithOverrides(repo, prefix string, mode changelogMode, overrides releaseOverrides, output io.Writer) error {
 	if mode == changelogOff {
 		return nil
 	}
 	if mode != changelogOn && mode != changelogFull {
 		return fmt.Errorf("unsupported changelog mode %q", mode)
+	}
+	settings, err := loadReleaseSettings(repo, overrides)
+	if err != nil {
+		return err
 	}
 	head, err := gitOutput(repo, "rev-parse", "--verify", "HEAD")
 	if err != nil {
@@ -936,7 +981,7 @@ func runStandaloneChangelog(repo, prefix string, mode changelogMode, output io.W
 	changelogPath := filepath.Join(repo, "CHANGELOG.md")
 	var changelog string
 	if mode == changelogFull {
-		changelog, err = generateFullChangelog(repo, prefix, head, "")
+		changelog, err = generateFullChangelog(repo, prefix, head, "", settings.changelogFormat)
 		if err != nil {
 			return fmt.Errorf("cannot generate CHANGELOG.md: %w", err)
 		}
@@ -958,11 +1003,11 @@ func runStandaloneChangelog(repo, prefix string, mode changelogMode, output io.W
 				baseVersion = candidate
 			}
 		}
-		messages, err := gitCommitMessages(repo, baseTag, head)
+		messages, err := gitChangelogCommits(repo, baseTag, head)
 		if err != nil {
 			return fmt.Errorf("cannot read commit history for CHANGELOG.md: %w", err)
 		}
-		messages = releaseMessages(messages)
+		messages = releaseCommits(messages)
 		if len(messages) == 0 {
 			return nil
 		}
@@ -970,7 +1015,7 @@ func runStandaloneChangelog(repo, prefix string, mode changelogMode, output io.W
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("cannot read CHANGELOG.md: %w", err)
 		}
-		entry := renderChangelogEntry("Unreleased", "", messages)
+		entry := renderFormattedChangelogEntry("Unreleased", "", messages, settings.changelogFormat)
 		changelog = prependChangelog(string(existing), entry)
 	}
 	if err := os.WriteFile(changelogPath, []byte(changelog), 0o644); err != nil {
