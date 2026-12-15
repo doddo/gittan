@@ -83,7 +83,7 @@ Types must be followed by a colon, a space, and a non-empty description; an opti
 
 For compatibility, `--update-changelog` maps to `ON`, `--update-changelog=false` maps to `OFF`, and `[general] update-changelog = true` in `gittan.toml` enables `ON` for releases. The `--changelog` mode overrides the TOML setting. `--dry-run` requires an explicit bump flag and cannot be combined with changelog flags. Automatic no-ops and dry runs do not write a changelog.
 
-Use `--changelog-fmt` (or `--changelog-format`) with `bump` or `changelog` to format each commit entry. The default is `- %CHANGELOG_EMOJI% %MESSAGE%`. The format includes any desired list marker; a newline is added after each entry. Unknown placeholders are left unchanged.
+Use `--changelog-fmt` (or `--changelog-format`) with `bump` or `changelog` to format each commit entry. The default is `- %CHANGELOG_EMOJI% %MESSAGE%`. The format includes any desired list marker; a newline is added after each entry. Unknown placeholders are left unchanged. Environment variables can be referenced as `$NAME` or `${NAME}`; an unset variable expands to an empty string. Use `$$` for a literal dollar sign. Values are inserted literally and are not reinterpreted as placeholders or environment references.
 
 | Placeholder | Value |
 | --- | --- |
@@ -93,7 +93,7 @@ Use `--changelog-fmt` (or `--changelog-format`) with `bump` or `changelog` to fo
 | `%AUTHOR%` | Git author name |
 | `%EMAIL%` | Git author email |
 
-For example, `gittan changelog --changelog-fmt '- %MESSAGE% ([commit](https://example.com/commit/%SHA%)) — %AUTHOR%'`. To set a default for both commands, add this to `gittan.toml`:
+For example, `gittan changelog --changelog-fmt '- $GITHUB_REPOSITORY@$GITHUB_SHA: %MESSAGE%'`. Quote the format with single quotes in a shell command so the shell passes the environment references to `gittan` for expansion. To set a default for both commands, add this to `gittan.toml`:
 
 ```toml
 [general]

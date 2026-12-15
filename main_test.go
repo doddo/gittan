@@ -624,6 +624,8 @@ func TestChangelogFormatting(t *testing.T) {
 		for _, mode := range []string{"ON", "FULL"} {
 			for _, source := range []string{"config", "--changelog-fmt", "--changelog-format"} {
 				t.Run(command+"/"+mode+"/"+source, func(t *testing.T) {
+					t.Setenv("GITTAN_TEST_REPOSITORY", "owner/a'")
+					t.Setenv("GITTAN_TEST_SHA", "environment-sha")
 					repo := newGitRepo(t)
 					commit(t, repo, "fix: first %AUTHOR%")
 					first := git(t, repo, "rev-parse", "HEAD")
@@ -634,7 +636,7 @@ func TestChangelogFormatting(t *testing.T) {
 					second := git(t, repo, "rev-parse", "HEAD")
 					author := git(t, repo, "log", "-1", "--format=%an")
 					email := git(t, repo, "log", "-1", "--format=%ae")
-					format := "%CHANGELOG_EMOJI%|%MESSAGE%|%SHA%|%AUTHOR%|%EMAIL%|%UNKNOWN%"
+					format := "%CHANGELOG_EMOJI%|%MESSAGE%|%SHA%|%AUTHOR%|%EMAIL%|%UNKNOWN%|$GITTAN_TEST_REPOSITORY|${GITTAN_TEST_SHA}"
 					configFormat := format
 					if source != "config" {
 						configFormat = "wrong"
@@ -662,12 +664,12 @@ func TestChangelogFormatting(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					want := "✨|feat: second|" + second + "|" + author + "|" + email + "|%UNKNOWN%"
+					want := "✨|feat: second|" + second + "|" + author + "|" + email + "|%UNKNOWN%|owner/a'|environment-sha"
 					if !strings.Contains(string(contents), want) {
 						t.Fatalf("missing %q in %s", want, contents)
 					}
 					if mode == "FULL" {
-						want = "🐛|fix: first %AUTHOR%|" + first + "|" + author + "|" + email + "|%UNKNOWN%"
+						want = "🐛|fix: first %AUTHOR%|" + first + "|" + author + "|" + email + "|%UNKNOWN%|owner/a'|environment-sha"
 						if !strings.Contains(string(contents), want) {
 							t.Fatalf("missing %q in %s", want, contents)
 						}
@@ -676,6 +678,62 @@ func TestChangelogFormatting(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestChangelogFormattingEnvironmentExpansion(t *testing.T) {
+	t.Setenv("GITTAN_TEST_REPOSITORY", "owner/a'")
+	t.Setenv("GITTAN_TEST_SHA", "abc123")
+	t.Setenv("GITTAN_TEST_EMPTY", "")
+	t.Setenv("GITTAN_TEST_NESTED", "%MESSAGE%/$GITTAN_TEST_REPOSITORY")
+	unsetEnvironmentVariable(t, "GITTAN_TEST_UNSET")
+
+	format := "$GITTAN_TEST_REPOSITORY|${GITTAN_TEST_SHA}|$GITTAN_TEST_EMPTY|$GITTAN_TEST_UNSET|$$|$7|${BAD-NAME}|$GITTAN_TEST_NESTED|%MESSAGE%|%UNKNOWN%"
+	commits := []changelogCommit{{message: "fix: literal $GITTAN_TEST_REPOSITORY %AUTHOR%", author: "author"}}
+	want := "owner/a'|abc123|||$|$7|${BAD-NAME}|%MESSAGE%/$GITTAN_TEST_REPOSITORY|fix: literal $GITTAN_TEST_REPOSITORY %AUTHOR%|%UNKNOWN%"
+	if got := renderFormattedChangelogEntry("1.2.3", "", commits, format); !strings.Contains(got, want) {
+		t.Fatalf("rendered changelog is missing %q:\n%s", want, got)
+	}
+}
+
+func TestChangelogFormattingEnvironmentExpansionFromSingleQuotedCLIArgument(t *testing.T) {
+	repo := newGitRepo(t)
+	commit(t, repo, "fix: single quoted format")
+	binary := buildGittan(t)
+	t.Setenv("GITTAN_TEST_BINARY", binary)
+	t.Setenv("GITTAN_TEST_REPO", repo)
+	t.Setenv("GITTAN_TEST_REPOSITORY", "github.com/owner/a'")
+	t.Setenv("GITTAN_TEST_SHA", "from-environment")
+
+	command := exec.Command("sh", "-c", `"$GITTAN_TEST_BINARY" changelog --repo "$GITTAN_TEST_REPO" --changelog ON --changelog-fmt '$GITTAN_TEST_REPOSITORY|${GITTAN_TEST_SHA}|$$|%MESSAGE%'`)
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("run single-quoted changelog format: %v\nstdout: %s\nstderr: %s", err, stdout.String(), stderr.String())
+	}
+	contents, err := os.ReadFile(filepath.Join(repo, "CHANGELOG.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "github.com/owner/a'|from-environment|$|fix: single quoted format"
+	if !strings.Contains(string(contents), want) {
+		t.Fatalf("single-quoted format output missing %q:\n%s", want, contents)
+	}
+}
+
+func unsetEnvironmentVariable(t *testing.T, name string) {
+	t.Helper()
+	previous, wasSet := os.LookupEnv(name)
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatalf("unset %s: %v", name, err)
+	}
+	t.Cleanup(func() {
+		if wasSet {
+			_ = os.Setenv(name, previous)
+		} else {
+			_ = os.Unsetenv(name)
+		}
+	})
 }
 
 func TestStandaloneChangelogOnPrependsOnlyReleaseCommitsSinceTag(t *testing.T) {

@@ -787,13 +787,97 @@ func renderFormattedChangelogEntry(tag, date string, commits []changelogCommit, 
 	for _, commit := range commits {
 		subject := strings.TrimSpace(strings.SplitN(commit.message, "\n", 2)[0])
 		if subject != "" {
-			replacer := strings.NewReplacer("%CHANGELOG_EMOJI%", changelogEmoji(commit.message), "%MESSAGE%", subject, "%SHA%", commit.sha, "%AUTHOR%", commit.author, "%EMAIL%", commit.email)
-			entry.WriteString(replacer.Replace(format))
+			replacements := []struct {
+				placeholder string
+				value       string
+			}{
+				{"%CHANGELOG_EMOJI%", changelogEmoji(commit.message)},
+				{"%MESSAGE%", subject},
+				{"%SHA%", commit.sha},
+				{"%AUTHOR%", commit.author},
+				{"%EMAIL%", commit.email},
+			}
+			for i := 0; i < len(format); {
+				if format[i] == '$' {
+					if i+1 < len(format) && format[i+1] == '$' {
+						entry.WriteByte('$')
+						i += 2
+						continue
+					}
+					if name, end, ok := changelogEnvironmentReference(format, i); ok {
+						entry.WriteString(os.Getenv(name))
+						i = end
+						continue
+					}
+				}
+				if format[i] == '%' {
+					matched := false
+					for _, replacement := range replacements {
+						if strings.HasPrefix(format[i:], replacement.placeholder) {
+							entry.WriteString(replacement.value)
+							i += len(replacement.placeholder)
+							matched = true
+							break
+						}
+					}
+					if matched {
+						continue
+					}
+				}
+				entry.WriteByte(format[i])
+				i++
+			}
 			entry.WriteByte('\n')
 		}
 	}
 	fmt.Fprintf(&entry, "<!-- gittan:release-end %s -->\n", tag)
 	return entry.String()
+}
+
+func changelogEnvironmentReference(format string, start int) (string, int, bool) {
+	if start+1 >= len(format) || format[start] != '$' {
+		return "", start, false
+	}
+	if format[start+1] == '{' {
+		closingOffset := strings.IndexByte(format[start+2:], '}')
+		if closingOffset < 0 {
+			return "", start, false
+		}
+		end := start + 2 + closingOffset
+		name := format[start+2 : end]
+		if !validEnvironmentVariableName(name) {
+			return "", start, false
+		}
+		return name, end + 1, true
+	}
+	if !isEnvironmentVariableStart(format[start+1]) {
+		return "", start, false
+	}
+	end := start + 2
+	for end < len(format) && isEnvironmentVariablePart(format[end]) {
+		end++
+	}
+	return format[start+1 : end], end, true
+}
+
+func validEnvironmentVariableName(name string) bool {
+	if name == "" || !isEnvironmentVariableStart(name[0]) {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		if !isEnvironmentVariablePart(name[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isEnvironmentVariableStart(character byte) bool {
+	return character == '_' || character >= 'A' && character <= 'Z' || character >= 'a' && character <= 'z'
+}
+
+func isEnvironmentVariablePart(character byte) bool {
+	return isEnvironmentVariableStart(character) || character >= '0' && character <= '9'
 }
 
 func prependChangelog(existing, entry string) string {
