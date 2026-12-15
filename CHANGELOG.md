@@ -1,3 +1,9 @@
+<!-- gittan:release-start 0.7.1 -->
+## 🚀 0.7.1 — 2026-12-15 🍀
+
+- 🐛 fix: support sldo env vars in the changelog formatting
+<!-- gittan:release-end 0.7.1 -->
+
 <!-- gittan:release-start 0.7.0 -->
 ## 🚀 0.7.0 — 2026-12-12 🌟
 
